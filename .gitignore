@@ -1,0 +1,8 @@
+build/
+simbuild/
+out/
+shots/
+*.xcodeproj/
+.DS_Store
+__pycache__/
+*.pyc

@@ -1,0 +1,50 @@
+name: TVUDID-QR
+options:
+  bundleIdPrefix: com.hongson117
+  deploymentTarget:
+    tvOS: "16.0"
+settings:
+  base:
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    ARCHS: arm64
+    ONLY_ACTIVE_ARCH: NO
+    SWIFT_VERSION: "5.0"
+    CLANG_ENABLE_MODULES: YES
+targets:
+  TVUDID-QR:
+    type: application
+    platform: tvOS
+    sources:
+      - path: Sources
+        excludes:
+          - "**/*.md"
+      - path: Resources
+        excludes:
+          - "**/*.md"
+          - "Info.plist"
+    settings:
+      base:
+        PRODUCT_NAME: TVUDID-QR
+        PRODUCT_BUNDLE_IDENTIFIER: com.hongson117.tvudidqr
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: "App Icon & Top Shelf Image"
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: "UDID QR"
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+      configs:
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: -O
+          DEAD_CODE_STRIPPING: YES
+          ENABLE_TESTABILITY: NO
+          DEBUG_INFORMATION_FORMAT: dwarf-with-dsym
+    info:
+      path: Resources/Info.plist
+      properties:
+        CFBundleDisplayName: "UDID QR"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIRequiredDeviceCapabilities: [arm64]
+        UIUserInterfaceStyle: Dark

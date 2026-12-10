@@ -1,0 +1,141 @@
+name: Build TVUDID-QR tvOS IPA
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Optional tag to publish a GitHub Release (e.g. v1.0.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run pure Swift unit tests
+        run: |
+          set -euo pipefail
+          swiftc -parse-as-library Sources/UDIDExtractor.swift Tests/UDIDExtractorTests.swift -o "$RUNNER_TEMP/udid-extractor-tests"
+          "$RUNNER_TEMP/udid-extractor-tests"
+
+      - name: Install XcodeGen and generate project
+        run: |
+          set -euo pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -version
+
+      - name: Build unsigned tvOS Release app (arm64)
+        run: |
+          set -exo pipefail
+          xcodebuild build \
+            -project TVUDID-QR.xcodeproj \
+            -target TVUDID-QR \
+            -sdk appletvos \
+            -configuration Release \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            SYMROOT="$PWD/build" 2>&1 | tee build-tvos.log | grep -E "error:|warning:|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build-tvos.log || { grep -B2 -A6 "error:" build-tvos.log | head -80; exit 1; }
+          test -f build/Release-appletvos/TVUDID-QR.app/Info.plist
+          test -f build/Release-appletvos/TVUDID-QR.app/TVUDID-QR
+
+      - name: Package IPA & SHA-256
+        run: |
+          set -euo pipefail
+          mkdir -p out/Payload
+          rm -rf out/Payload/*
+          cp -R build/Release-appletvos/TVUDID-QR.app out/Payload/
+          (cd out && zip -qry TVUDID-QR.ipa Payload)
+          (cd out && shasum -a 256 TVUDID-QR.ipa > SHA256SUMS.txt)
+          ls -lh out/TVUDID-QR.ipa
+          cat out/SHA256SUMS.txt
+
+      - name: Verify IPA contents & Mach-O architecture
+        run: |
+          set -euo pipefail
+          LIST=$(unzip -l out/TVUDID-QR.ipa)
+          for f in Payload/TVUDID-QR.app/Info.plist Payload/TVUDID-QR.app/TVUDID-QR Payload/TVUDID-QR.app/Assets.car; do
+            echo "$LIST" | grep -q " $f\$" || { echo "MISSING $f"; exit 1; }
+            echo "OK $f"
+          done
+          if echo "$LIST" | grep -Ei '\.p12$|\.pfx$|\.mobileprovision$|\.pem$|\.key$'; then
+            echo "Private signing artifacts must not be packaged in unsigned IPA"
+            exit 1
+          fi
+          file build/Release-appletvos/TVUDID-QR.app/TVUDID-QR
+          lipo -info build/Release-appletvos/TVUDID-QR.app/TVUDID-QR | grep -q "arm64"
+          echo "OK arm64 tvOS Mach-O verified"
+
+      - name: Capture tvOS Simulator screenshot (Demo Mode)
+        continue-on-error: true
+        run: |
+          set -ex
+          xcodebuild build \
+            -project TVUDID-QR.xcodeproj \
+            -target TVUDID-QR \
+            -sdk appletvsimulator \
+            -configuration Debug \
+            CODE_SIGNING_ALLOWED=NO \
+            SYMROOT="$PWD/simbuild" 2>&1 | tail -30
+          APP=$(ls -d simbuild/Debug-appletvsimulator/TVUDID-QR.app)
+          DEV=$(xcrun simctl list devices available | grep -m1 "Apple TV" | grep -oE '[0-9A-F-]{36}' || true)
+          [ -n "$DEV" ] || DEV=$(xcrun simctl create udid-shot "Apple TV 4K (3rd generation)")
+          xcrun simctl boot "$DEV" || true
+          xcrun simctl bootstatus "$DEV" -b
+          xcrun simctl install "$DEV" "$APP"
+          xcrun simctl launch "$DEV" com.hongson117.tvudidqr -UDIDQRDemo YES
+          sleep 6
+          mkdir -p shots
+          xcrun simctl io "$DEV" screenshot shots/tvos-udid-qr-demo.png
+          xcrun simctl terminate "$DEV" com.hongson117.tvudidqr || true
+          ls -lh shots/
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: TVUDID-QR-ipa
+          path: |
+            out/TVUDID-QR.ipa
+            out/SHA256SUMS.txt
+
+      - name: Upload Simulator Screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: screenshots
+          path: shots/
+          if-no-files-found: ignore
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG_NAME: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          SHA=$(awk '{print $1}' out/SHA256SUMS.txt)
+          cat > "$RUNNER_TEMP/release-notes.md" <<EOF
+          Unsigned tvOS IPA for Apple TV (tvOS 16.0+, arm64).
+
+          - **SHA-256:** \`$SHA\`
+          - Sideload with **4AppleTV**, **Sideloadly**, or **Xcode** using a Free Apple ID (or Development / Ad Hoc certificate) to display your Apple TV's hardware UDID and scannable QR code.
+          EOF
+          sed -i '' 's/^          //' "$RUNNER_TEMP/release-notes.md"
+          if gh release view "$TAG_NAME" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" out/TVUDID-QR.ipa out/SHA256SUMS.txt --clobber
+          else
+            gh release create "$TAG_NAME" out/TVUDID-QR.ipa out/SHA256SUMS.txt \
+              --title "TVUDID-QR $TAG_NAME" \
+              --notes-file "$RUNNER_TEMP/release-notes.md"
+          fi
